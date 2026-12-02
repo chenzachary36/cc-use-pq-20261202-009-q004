@@ -54,7 +54,10 @@ def unpack(raw, purpose):
     if not isinstance(message["value"], dict):
         fail("courier", "交接消息缺少原始签章")
     digest(message["proof"])
-    if (purpose == "pull") != (raw["previous"] is None):
+    if purpose in ("pull", "recall-result"):
+        if raw["previous"] is not None:
+            fail("courier", "交接文件前序标记与方向不符")
+    elif raw["previous"] is None:
         fail("courier", "交接文件前序标记与方向不符")
     return raw
 
@@ -128,3 +131,26 @@ def hub_accept(hub, directory, ticket):
             fail("courier_conflict", "持久确认不属于当前交接")
         confirmed = hub.confirm(reply["message"])
         return {"ticket": name} | confirmed
+
+
+def edge_recall(edge, directory, ticket, story):
+    name = ident(ticket, "交接号")
+    label = ident(story, "简报")
+    with custody(directory) as folder:
+        target = folder / (name + ".recall.local.json")
+        if present(target):
+            raw = unpack(files.load(target), "recall-result")
+            if raw["message"]["value"].get("story") != label:
+                fail("courier_conflict", "交接号已对应其他简报的撤回结果")
+            return {"ticket": name, "recall": hash_of(raw), "state": "existing"}
+        message = edge.process_recall({"story": label})
+        raw = package(message, None, "recall-result")
+        write_once(target, raw)
+        return {"ticket": name, "recall": hash_of(raw), "state": "prepared"}
+
+
+def hub_recall(hub, directory, ticket):
+    name = ident(ticket, "交接号")
+    with custody(directory) as folder:
+        incoming = unpack(files.load(folder / (name + ".recall.local.json")), "recall-result")
+        return {"ticket": name} | hub.submit_recall(incoming["message"])

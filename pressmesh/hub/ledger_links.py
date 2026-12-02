@@ -3,7 +3,8 @@
 from ..format import hash_of, parse
 
 KINDS = {"draft_submitted", "desk_enrolled", "desk_rotated", "desk_suspended", "desk_restored",
-         "packet_offered", "packet_confirmed", "story_retracted", "revision_live"}
+         "packet_offered", "packet_confirmed", "story_retracted", "revision_live",
+         "recall_opened", "recall_dispatched", "recall_result_recorded", "recall_contact_closed"}
 
 
 def issue(code, kind):
@@ -17,7 +18,9 @@ def record_events(db):
             continue
         detail = parse(row["detail"])
         keys = {"draft_submitted": "revision", "packet_offered": "digest",
-                "packet_confirmed": "packet", "revision_live": "revision"}
+                "packet_confirmed": "packet", "revision_live": "revision",
+                "recall_opened": "revision", "recall_dispatched": "event",
+                "recall_result_recorded": "story", "recall_contact_closed": "story"}
         part = detail.get(keys.get(row["kind"], "epoch"))
         pair = row["kind"], row["subject"], part
         if pair in indexed:
@@ -26,6 +29,7 @@ def record_events(db):
     yield from manuscripts(db, indexed)
     yield from packets(db, indexed)
     yield from registrations(db, indexed)
+    yield from recalls(db, indexed)
     for kind, subject, _ in indexed:
         yield issue(subject, "missing_" + kind)
 
@@ -73,3 +77,26 @@ def registrations(db, indexed):
             yield issue(code, "authority_closed")
         if row["closed"] is not None and row["closed"] < row["opened"]:
             yield issue(code, "authority_window")
+
+
+def recalls(db, indexed):
+    for row in db.execute("SELECT * FROM recalls"):
+        opened = indexed.pop(("recall_opened", row["story"], row["revision"]), None)
+        if not opened or opened[0]["at"] != row["opened"] or opened[1]["deadline"] != row["deadline"]:
+            yield issue(row["story"], "untracked_recall")
+    for row in db.execute("SELECT * FROM queue WHERE CAST(event AS TEXT) LIKE '%\"kind\":\"recall\"%'"):
+        item = parse(row["event"])["item"]
+        sent = indexed.pop(("recall_dispatched", row["desk"], row["seq"]), None)
+        recall = db.execute("SELECT * FROM recalls WHERE story=?", (item["story"],)).fetchone()
+        if (not sent or sent[1]["story"] != item["story"] or recall is None
+                or item["deadline"] != recall["deadline"] or item["opened"] != recall["opened"]
+                or item["revision"] != recall["revision"]):
+            yield issue(row["desk"], "untracked_recall_dispatch")
+    for row in db.execute("SELECT * FROM recall_results"):
+        logged = indexed.pop(("recall_result_recorded", row["desk"], row["story"]), None)
+        if not logged or logged[0]["at"] != row["at"] or logged[1]["outcome"] != row["outcome"]:
+            yield issue(row["desk"], "untracked_recall_result")
+    for row in db.execute("SELECT * FROM recall_contacts"):
+        logged = indexed.pop(("recall_contact_closed", row["desk"], row["story"]), None)
+        if not logged or logged[0]["at"] != row["at"] or logged[1]["outcome"] != row["outcome"]:
+            yield issue(row["desk"], "untracked_recall_contact")

@@ -50,6 +50,8 @@ def inspect(db, config):
     node = shelf.endpoint(db)
     structural = db.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok"
     from_delivery, timeline, issues = replay(db, code, epoch, key)
+    # 已办理撤回（本机架上移除）的故事不再属于当前书架投影
+    processed = {r["story"] for r in db.execute("SELECT story FROM recall_results WHERE outcome='removed-local'")}
     parent, last, expected = ZERO, 0, {}
     for row in db.execute("SELECT * FROM seen ORDER BY seq"):
         try:
@@ -60,9 +62,10 @@ def inspect(db, config):
                 issues.append({"seq": row["seq"], "reason": "chain"})
             value = frame["item"]
             if value is not None:
-                if value["kind"] == "hide":
+                # recall 不改变本机书架投影（移除在分站办理撤回时才发生），只 hide 移除
+                if value["kind"] == "hide" or value["story"] in processed:
                     expected.pop(value["story"], None)
-                else:
+                elif value["kind"] == "show":
                     expected[value["story"]] = {k: v for k, v in value.items() if k != "kind"} | {"event": row["seq"]}
         except (Problem, TypeError, KeyError):
             issues.append({"seq": row["seq"], "reason": "payload"})
@@ -77,5 +80,32 @@ def inspect(db, config):
     current = {row["story"]: dict(row) for row in db.execute("SELECT * FROM shelf")}
     if current != expected:
         issues.append({"reason": "projection"})
+    check_recalls(db, code, epoch, key, from_delivery, issues)
     return {"ok": structural and not issues, "sqlite": structural, "through": last, "issues": issues[:80],
             "stories": len(current)}
+
+
+def check_recalls(db, code, epoch, key, signatures, issues):
+    for row in db.execute("SELECT * FROM recall_notices"):
+        frame = signatures.get(row["event"])
+        if frame is None or frame["item"] is None or frame["item"]["kind"] != "recall":
+            issues.append({"reason": "recall_notice", "story": row["story"]})
+            continue
+        item = frame["item"]
+        if (item["story"], item["revision"], item["opened"], item["deadline"]) != (
+            row["story"], row["revision"], row["opened"], row["deadline"]
+        ):
+            issues.append({"reason": "recall_notice", "story": row["story"]})
+        result = db.execute("SELECT * FROM recall_results WHERE story=?", (row["story"],)).fetchone()
+        if result is not None:
+            value = packet.recall_result_value(key, parse(result["result"]))
+            if (value["desk"], value["epoch"], value["story"], value["sequence"]) != (
+                code, epoch, row["story"], row["event"]
+            ) or value["at"] != result["at"] or value["outcome"] != result["outcome"]:
+                issues.append({"reason": "recall_result", "story": row["story"]})
+            exported = db.execute("SELECT 1 FROM story_exports WHERE story=?", (row["story"],)).fetchone() is not None
+            if bool(value["exported"]) != exported:
+                issues.append({"reason": "recall_export", "story": row["story"]})
+    for row in db.execute("SELECT * FROM recall_results"):
+        if db.execute("SELECT 1 FROM recall_notices WHERE story=?", (row["story"],)).fetchone() is None:
+            issues.append({"reason": "recall_orphan", "story": row["story"]})

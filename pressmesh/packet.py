@@ -2,7 +2,7 @@
 
 import secrets
 
-from .format import ZERO, choose, digest, fail, fields, hash_of, ident, match, number, sign, text, MAX_SEQ
+from .format import ZERO, boolean, choose, digest, fail, fields, hash_of, ident, match, number, sign, text, MAX_SEQ
 
 MAX_BATCH = 18
 LEASE = 300
@@ -56,8 +56,15 @@ def item(value):
         return
     if not isinstance(value, dict):
         fail("fields", "投递内容须为对象")
-    kind = choose(value.get("kind"), {"show", "hide"}, "变更类型")
+    kind = choose(value.get("kind"), {"show", "hide", "recall"}, "变更类型")
     base_fields = ("kind", "story", "revision")
+    if kind == "recall":
+        fields(value, base_fields + ("opened", "deadline"))
+        ident(value["story"])
+        number(value["revision"], "版本", 1, MAX_SEQ)
+        opened = number(value["opened"], "撤回发起时刻")
+        number(value["deadline"], "处理期限", opened + 1)
+        return
     fields(value, base_fields + ("session", "title", "body", "released", "until") if kind == "show" else base_fields)
     ident(value["story"])
     number(value["revision"], "版本", 1, MAX_SEQ)
@@ -125,4 +132,35 @@ def ack_value(key, raw):
     digest(value["head"])
     number(value["through"], "确认水位", 0, MAX_SEQ)
     number(value["applied_from"], "应用起点", 0, value["through"])
+    return value
+
+
+def recall_result(key, code, epoch, at, story, outcome, saved, removed, exported, digest_value, sequence):
+    value = {"format": 1, "desk": code, "epoch": epoch, "at": at, "story": ident(story),
+             "outcome": choose(outcome, {"removed-local", "never-held"}, "撤回结果"),
+             "saved": boolean(saved), "removed": boolean(removed), "exported": boolean(exported),
+             "digest": digest_value, "sequence": number(sequence, "撤回通知序号", 1, MAX_SEQ)}
+    if value["outcome"] == "removed-local":
+        if not (saved and removed) or digest_value is None:
+            fail("recall_result", "本机移除结果须声明已保存、已移除并附正文摘要")
+    elif saved or removed or digest_value is not None:
+        fail("recall_result", "本机从未取得正文的结果不得声明保存或移除")
+    if value["exported"] and not saved:
+        fail("recall_result", "只有本机曾保存正文才可能存在导出副本")
+    return envelope(key, "recall-result", value)
+
+
+def recall_result_value(key, raw):
+    value = authenticate(key, "recall-result", raw)
+    fields(value, ("format", "desk", "epoch", "at", "story", "outcome", "saved", "removed",
+                   "exported", "digest", "sequence"))
+    base(value)
+    ident(value["story"])
+    choose(value["outcome"], {"removed-local", "never-held"}, "撤回结果")
+    boolean(value["saved"])
+    boolean(value["removed"])
+    boolean(value["exported"])
+    if value["digest"] is not None:
+        digest(value["digest"])
+    number(value["sequence"], "撤回通知序号", 1, MAX_SEQ)
     return value

@@ -65,7 +65,8 @@ class Handler(BaseRequestHandler):
         try:
             raw = fields(receive(self.request, MAX_REQUEST), ("action", "envelope"))
             reference = hash_of(raw["envelope"])
-            operations = {"dispatch": self.server.hub.send, "confirm": self.server.hub.confirm}
+            operations = {"dispatch": self.server.hub.send, "confirm": self.server.hub.confirm,
+                          "recall-result": self.server.hub.submit_recall}
             name = raw["action"]
             if not isinstance(name, str) or name not in operations:
                 fail("action", "本机中继只接受领取和确认")

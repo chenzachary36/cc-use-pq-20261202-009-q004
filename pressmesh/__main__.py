@@ -50,12 +50,12 @@ def hub_options(commands):
     serve.add_argument("socket", type=Path)
     for mode in ("refresh", "inspect"):
         admin.add_parser(mode)
-    for mode in (*REGISTRY, "operate", "dispatch", "confirm", "verify-receipts"):
+    for mode in (*REGISTRY, "operate", "dispatch", "confirm", "verify-receipts", "recall-result"):
         sub = admin.add_parser(mode)
         sub.add_argument("input", type=Path)
         if mode in {"operate", "dispatch"}:
             sub.add_argument("--output", type=Path, required=mode == "dispatch")
-    for mode in ("courier-dispatch", "courier-confirm"):
+    for mode in ("courier-dispatch", "courier-confirm", "courier-recall"):
         exchange = admin.add_parser(mode)
         exchange.add_argument("folder", type=Path)
         exchange.add_argument("ticket")
@@ -76,21 +76,25 @@ def edge_options(commands):
     sync.add_argument("--rounds", type=int, default=5)
     diagnose = actions.add_parser("diagnose")
     diagnose.add_argument("--limit", type=int, default=10)
-    for mode in ("status", "inspect"):
+    for mode in ("status", "inspect", "recalls"):
         actions.add_parser(mode)
-    for mode in ("request", "apply", "recover-ack"):
+    for mode in ("request", "apply", "recover-ack", "process-recall"):
         cmd = actions.add_parser(mode)
-        if mode != "request":
+        if mode not in {"request", "process-recall"}:
             cmd.add_argument("input")
-        else:
+        elif mode == "request":
             cmd.add_argument("--limit", type=int, default=packet.MAX_BATCH)
+        if mode == "process-recall":
+            cmd.add_argument("story")
         cmd.add_argument("output", type=Path)
-    for mode in ("courier-request", "courier-accept"):
+    for mode in ("courier-request", "courier-accept", "courier-recall"):
         exchange = actions.add_parser(mode)
         exchange.add_argument("folder", type=Path)
         exchange.add_argument("ticket")
         if mode == "courier-request":
             exchange.add_argument("--limit", type=int, default=packet.MAX_BATCH)
+        if mode == "courier-recall":
+            exchange.add_argument("story")
     queue = actions.add_parser("list")
     queue.add_argument("--session")
     queue.add_argument("--after")
@@ -116,11 +120,16 @@ def handle_hub(args):
         return hub.refresh()
     if args.action == "inspect":
         return hub.check()
-    if args.action in {"courier-dispatch", "courier-confirm"}:
-        method = courier.hub_dispatch if args.action == "courier-dispatch" else courier.hub_accept
-        return method(hub, args.folder, args.ticket)
+    if args.action in {"courier-dispatch", "courier-confirm", "courier-recall"}:
+        if args.action == "courier-dispatch":
+            return courier.hub_dispatch(hub, args.folder, args.ticket)
+        if args.action == "courier-confirm":
+            return courier.hub_accept(hub, args.folder, args.ticket)
+        return courier.hub_recall(hub, args.folder, args.ticket)
     if args.action == "verify-receipts":
         return hub.verify(files.load(args.input))
+    if args.action == "recall-result":
+        return hub.submit_recall(files.load(args.input))
     if args.action in {"checkpoint", "verify-checkpoint"}:
         from .hub import checkpoint
         if args.action == "verify-checkpoint":
@@ -142,12 +151,16 @@ def handle_edge(args):
         return courier.edge_prepare(edge, args.folder, args.ticket, args.limit)
     if args.action == "courier-accept":
         return courier.edge_accept(edge, args.folder, args.ticket)
+    if args.action == "courier-recall":
+        return courier.edge_recall(edge, args.folder, args.ticket, args.story)
     if args.action == "sync":
         from .edge.sync import catch_up
         from .transport import Client
         return catch_up(edge, Client(args.socket), args.limit, args.rounds)
     if args.action == "status":
         return edge.status()
+    if args.action == "recalls":
+        return edge.recalls({})
     if args.action == "diagnose":
         return edge.diagnose({"limit": args.limit})
     if args.action == "inspect":
@@ -162,6 +175,8 @@ def handle_edge(args):
         result = edge.resume_ack(args.input)
     elif args.action == "read":
         result = edge.read({"story": args.story})
+    elif args.action == "process-recall":
+        result = edge.process_recall({"story": args.story})
     else:
         result = edge.apply(files.load(args.input))
     return {"output": str(files.save(args.output, result))}

@@ -4,7 +4,7 @@ import time
 
 from ..format import Problem, canonical, fail, hash_of, number, parse
 from ..storage import unit
-from . import agenda, audit, delivery, distribution, editorial, evidence, planning, registry, workboard
+from . import agenda, audit, delivery, distribution, editorial, evidence, planning, recall, registry, workboard
 
 MUTATIONS = {
     "create-session": agenda.create,
@@ -14,6 +14,8 @@ MUTATIONS = {
     "draft": editorial.draft,
     "review": editorial.review,
     "retract": editorial.retract,
+    "timed-retract": recall.open_recall,
+    "record-recall-contact": recall.log_contact,
 }
 LOOKUPS = {
     "list-sessions": agenda.list_sessions,
@@ -29,6 +31,8 @@ LOOKUPS = {
     "review-history": workboard.review_queue,
     "forecast-delivery": planning.forecast,
     "subscription-windows": planning.window_view,
+    "recall-status": recall.status_view,
+    "recall-work": recall.worklist,
 }
 COMMANDS = MUTATIONS | LOOKUPS
 REGISTRY = {"add-actor": registry.add_actor, "set-actor": registry.set_actor,
@@ -89,6 +93,7 @@ class Hub:
             return parse(previous["payload"])
         result = selected(db, person, at, raw["body"], self.journal)
         distribution.advance(db, at, self.journal)
+        recall.fan_out(db, at, self.journal)
         db.execute("INSERT INTO operations VALUES(?,?,?,?)",
                    (person.code, raw["request"], checksum, canonical(result)))
         return result
@@ -100,6 +105,14 @@ class Hub:
     def confirm(self, raw):
         with self.store.transaction(True) as db:
             return delivery.confirm(db, self.at(), raw, self.journal)
+
+    def submit_recall(self, raw):
+        with self.store.transaction(True) as db:
+            at = self.at()
+            result = recall.accept_result(db, at, raw, self.journal)
+            distribution.advance(db, at, self.journal)
+            recall.fan_out(db, at, self.journal, desk=result["desk"])
+            return result
 
     def check(self):
         from . import reconcile

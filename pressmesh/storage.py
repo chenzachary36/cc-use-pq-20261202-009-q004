@@ -66,6 +66,20 @@ CREATE TABLE dispatch_recovery(
  desk TEXT NOT NULL, epoch INTEGER NOT NULL, reference TEXT NOT NULL, request_hash TEXT NOT NULL, packet_hash TEXT NOT NULL,
  PRIMARY KEY(desk,epoch,reference), FOREIGN KEY(desk,epoch,packet_hash) REFERENCES offers(desk,epoch,packet_hash)
 );
+CREATE TABLE recalls(
+ story TEXT PRIMARY KEY REFERENCES stories(code), revision INTEGER NOT NULL,
+ opened INTEGER NOT NULL, deadline INTEGER NOT NULL, reason TEXT NOT NULL
+);
+CREATE TABLE recall_results(
+ story TEXT NOT NULL, desk TEXT NOT NULL, at INTEGER NOT NULL, on_time INTEGER NOT NULL,
+ outcome TEXT NOT NULL, saved INTEGER NOT NULL, removed INTEGER NOT NULL, exported INTEGER NOT NULL,
+ digest TEXT, sequence INTEGER NOT NULL, payload BLOB NOT NULL, signature TEXT NOT NULL,
+ PRIMARY KEY(story,desk)
+);
+CREATE TABLE recall_contacts(
+ ordinal INTEGER PRIMARY KEY, story TEXT NOT NULL, desk TEXT NOT NULL,
+ at INTEGER NOT NULL, actor TEXT NOT NULL, outcome TEXT NOT NULL, note TEXT
+);
 CREATE TABLE requests(
  actor TEXT NOT NULL, reference TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(actor,reference)
 );
@@ -90,6 +104,17 @@ CREATE TABLE shelf(
 CREATE INDEX shelf_session ON shelf(session,story);
 CREATE TABLE packet_receipts(
  checksum TEXT PRIMARY KEY, through INTEGER NOT NULL, packet_at INTEGER NOT NULL, result BLOB NOT NULL, dispatched BLOB NOT NULL, reported INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE recall_notices(
+ story TEXT PRIMARY KEY, revision INTEGER NOT NULL, deadline INTEGER NOT NULL,
+ opened INTEGER NOT NULL, event INTEGER NOT NULL
+);
+CREATE TABLE story_exports(
+ story TEXT PRIMARY KEY, at INTEGER NOT NULL, revision INTEGER NOT NULL
+);
+CREATE TABLE recall_results(
+ story TEXT PRIMARY KEY, outcome TEXT NOT NULL, saved INTEGER NOT NULL, removed INTEGER NOT NULL,
+ exported INTEGER NOT NULL, digest TEXT, at INTEGER NOT NULL, result BLOB NOT NULL, reported INTEGER NOT NULL DEFAULT 0
 );
 """
 

@@ -1,7 +1,7 @@
 """由留存链路和权限决定还原中心业务状态。"""
 
 from .. import packet
-from ..format import ZERO, Problem, canonical, hash_of, match, parse, sign
+from ..format import ZERO, Problem, hash_of, match, parse
 from . import editorial, ledger_links, queue_checks
 
 
@@ -20,7 +20,8 @@ def inspect(db, journal):
     if sqlite and references:
         proofs = (ledger_links.record_events(db),) if history["valid"] else ()
         for checker in (revisions(db), transfers(db), projections(db), audited(db),
-                      queue_checks.reviews(db), queue_checks.offers(db), queue_checks.request_bindings(db)) + proofs:
+                      queue_checks.reviews(db), queue_checks.offers(db), queue_checks.request_bindings(db),
+                      recalls(db)) + proofs:
             try:
                 for finding in checker:
                     if len(findings) == 70:
@@ -137,3 +138,51 @@ def audited(db):
         current = (row["reviewer"], row["approved"], row["state"])
         if reviews.get((row["story"], row["revision"])) != current:
             yield issue("revision", row["story"], "review_audit", revision=row["revision"])
+
+
+def recalls(db):
+    for row in db.execute("SELECT * FROM recalls"):
+        story = db.execute("SELECT * FROM stories WHERE code=?", (row["story"],)).fetchone()
+        if story is None or story["state"] != "retracted" or story["live"] != row["revision"]:
+            yield issue("recall", row["story"], "story")
+        if not row["opened"] < row["deadline"]:
+            yield issue("recall", row["story"], "deadline")
+        for result in db.execute("SELECT * FROM recall_results WHERE story=?", (row["story"],)):
+            if bool(result["on_time"]) != (result["at"] <= row["deadline"]):
+                yield issue("recall", result["desk"], "on_time", story=row["story"])
+            item = parse(result["payload"])
+            if item["sequence"] != result["sequence"] or item["outcome"] != result["outcome"]:
+                yield issue("recall", result["desk"], "result_payload", story=row["story"])
+            notice = db.execute(
+                "SELECT * FROM queue WHERE desk=? AND epoch=(SELECT epoch FROM desks WHERE code=?) AND seq=?",
+                (result["desk"], result["desk"], result["sequence"]),
+            ).fetchone()
+            if notice is None:
+                yield issue("recall", result["desk"], "notice_missing", story=row["story"])
+                continue
+            event = parse(notice["event"])["item"]
+            if event["kind"] != "recall" or event["story"] != row["story"] or event["deadline"] != row["deadline"]:
+                yield issue("recall", result["desk"], "notice_scope", story=row["story"])
+            show_row = db.execute(
+                """SELECT q.epoch,q.seq,q.event FROM queue q JOIN desks d ON d.code=q.desk AND d.epoch=q.epoch
+                   WHERE q.desk=? AND q.seq<=? ORDER BY q.seq""",
+                (result["desk"], result["sequence"]),
+            ).fetchall()
+            match = next((q for q in show_row
+                          if parse(q["event"])["item"]["kind"] == "show"
+                          and parse(q["event"])["item"]["story"] == row["story"]), None)
+            show_seq = match["seq"] if match else None
+            show = parse(match["event"])["item"] if match else None
+            from . import evidence
+            payload = (evidence.first_confirmation(db, result["desk"], match["epoch"], show_seq, True)
+                       if match else None)
+            mask = (evidence.first_confirmation(db, result["desk"], match["epoch"], show_seq, False)
+                    if match else None)
+            if result["outcome"] == "never-held":
+                if payload is not None or mask is None:
+                    yield issue("recall", result["desk"], "never_held_conflict", story=row["story"])
+            elif show is None or payload is None or result["digest"] != hash_of(show):
+                yield issue("recall", result["desk"], "digest", story=row["story"])
+        for contact in db.execute("SELECT * FROM recall_contacts WHERE story=?", (row["story"],)):
+            if contact["at"] < row["deadline"]:
+                yield issue("recall", contact["desk"], "contact_before_deadline", story=row["story"])

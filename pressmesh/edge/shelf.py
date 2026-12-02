@@ -68,11 +68,99 @@ def project(db, item, seq):
     if item["kind"] == "hide":
         db.execute("DELETE FROM shelf WHERE story=?", (item["story"],))
         return
+    if item["kind"] == "recall":
+        db.execute(
+            """INSERT INTO recall_notices VALUES(?,?,?,?,?)
+               ON CONFLICT(story) DO UPDATE SET revision=excluded.revision,deadline=excluded.deadline,
+               opened=excluded.opened,event=excluded.event""",
+            (item["story"], item["revision"], item["deadline"], item["opened"], seq),
+        )
+        return
     db.execute(
         """INSERT INTO shelf VALUES(?,?,?,?,?,?,?,?)
            ON CONFLICT(story) DO UPDATE SET session=excluded.session,revision=excluded.revision,event=excluded.event,
            title=excluded.title,body=excluded.body,released=excluded.released,until=excluded.until""",
         (item["story"], item["session"], item["revision"], seq, item["title"], item["body"], item["released"], item["until"]),
+    )
+
+
+def notice(db, story):
+    row = db.execute("SELECT * FROM recall_notices WHERE story=?", (ident(story, "简报"),)).fetchone()
+    if row is None:
+        hidden()
+    return row
+
+
+def show_digest(db, story, through):
+    for row in db.execute("SELECT seq,item FROM seen WHERE seq<=? ORDER BY seq DESC", (through,)):
+        item = parse(row["item"])["item"]
+        if item is not None and item["kind"] == "show" and item["story"] == story:
+            return hash_of(item), row["seq"]
+    return None, None
+
+
+def recalls_listing(db, at, config, raw):
+    check_config(db, config)
+    fields(raw, optional=("after", "limit"))
+    cursor, size = page(raw)
+    rows = db.execute("SELECT * FROM recall_notices WHERE story>? ORDER BY story LIMIT ?",
+                      (cursor, size + 1)).fetchall()
+    items = []
+    for row in rows[:size]:
+        result = db.execute("SELECT * FROM recall_results WHERE story=?", (row["story"],)).fetchone()
+        exported = db.execute("SELECT 1 FROM story_exports WHERE story=?", (row["story"],)).fetchone() is not None
+        items.append({name: row[name] for name in ("story", "revision", "deadline", "opened", "event")} | {
+            "exported": exported, "expired": at > row["deadline"],
+            "processed": result is not None,
+            "outcome": None if result is None else result["outcome"],
+        })
+    return {"items": items, "next": rows[size - 1]["story"] if len(rows) > size else None}
+
+
+def process_recall(db, at, config, raw):
+    code, epoch, key = packet.credential(config)
+    check_config(db, config)
+    fields(raw, ("story",))
+    row = notice(db, raw["story"])
+    saved_result = db.execute("SELECT result FROM recall_results WHERE story=?", (row["story"],)).fetchone()
+    if saved_result:
+        return parse(saved_result["result"])
+    exported = db.execute("SELECT 1 FROM story_exports WHERE story=?", (row["story"],)).fetchone() is not None
+    held = db.execute("SELECT 1 FROM shelf WHERE story=?", (row["story"],)).fetchone() is not None
+    if held:
+        digest_value, _ = show_digest(db, row["story"], row["event"])
+        db.execute("DELETE FROM shelf WHERE story=?", (row["story"],))
+        outcome, saved, removed = "removed-local", True, True
+    else:
+        digest_value, show_seq = show_digest(db, row["story"], row["event"])
+        if digest_value is not None:
+            fail("recall_state", "本机曾保存正文但架上缺失，须先核对本机账本后再办理")
+        outcome, saved, removed, digest_value = "never-held", False, False, None
+    result = packet.recall_result(key, code, epoch, at, row["story"], outcome, saved, removed,
+                                  exported, digest_value, row["event"])
+    db.execute(
+        "INSERT INTO recall_results VALUES(?,?,?,?,?,?,?,?,?)",
+        (row["story"], outcome, int(saved), int(removed), int(exported), digest_value, at, canonical(result), 0),
+    )
+    return result
+
+
+def pending_recall(db):
+    row = db.execute(
+        "SELECT result FROM recall_results WHERE reported=0 ORDER BY rowid LIMIT 1"
+    ).fetchone()
+    return parse(row["result"]) if row else None
+
+
+def mark_recall_reported(db, story):
+    db.execute("UPDATE recall_results SET reported=1 WHERE story=?", (story,))
+
+
+def record_export(db, story, revision, at):
+    db.execute(
+        """INSERT INTO story_exports VALUES(?,?,?)
+           ON CONFLICT(story) DO UPDATE SET at=excluded.at,revision=excluded.revision""",
+        (story, revision, at),
     )
 
 
@@ -117,4 +205,5 @@ def view(db, at, config, raw):
     row = db.execute("SELECT * FROM shelf WHERE story=? AND released<=? AND until>?", (ident(raw["story"]), at, at)).fetchone()
     if row is None:
         hidden()
+    record_export(db, row["story"], row["revision"], at)
     return dict(row)

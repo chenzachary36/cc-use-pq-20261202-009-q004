@@ -93,8 +93,38 @@ def scenario(flow, media, guests):
         assertion(error.code == "not_visible", "撤回失败")
     else:
         raise RuntimeError("已撤回简报仍在可读架")
+    timed = timed_recall_cycle(flow, media, guests)
     return {"embargo_held": True, "corrected_revision": 2, "guest_redacted": True,
-            "withdrawn": True, "through": sent["value"]["through"], "counts": report["counts"]}
+            "withdrawn": True, "through": sent["value"]["through"],
+            "timed_recall": timed, "counts": report["counts"]}
+
+
+def timed_recall_cycle(flow, media, guests):
+    """演示带处理期限的撤回：跟办范围、三态证据、本机处理与值班联系。"""
+    flow.draft("urgent-note", "限时撤回的合成正文", ["press"], flow.clock.now)
+    flow.pull(media)
+    deadline = flow.clock.now + 300
+    flow.ask("reviewer", "timed-retract",
+             {"story": "urgent-note", "reason": "合成限时撤回", "deadline": deadline})
+    flow.pull(media)
+    notices = media.recalls({})["items"]
+    assertion(notices and notices[0]["story"] == "urgent-note", "分站未收到撤回令")
+    # guests 不在 press 受众内，链路无该简报 show，不进入跟办范围
+    status = flow.ask("reviewer", "recall-status", {"story": "urgent-note"})
+    desks = {row["desk"]: row for row in status["stations"]}
+    assertion(media.code in desks and guests.code not in desks, "撤回跟办范围判定错误")
+    # 期限过后先办结一次值班联系，再收到分站的本机移除结果
+    flow.clock.now += 301
+    flow.ask("reviewer", "record-recall-contact",
+             {"story": "urgent-note", "desk": media.code, "outcome": "reached",
+              "note": "合成电话联系"})
+    result = flow.hub.submit_recall(media.process_recall({"story": "urgent-note"}))
+    assertion(result["outcome"] == "removed-local" and not result["on_time"], "限时撤回处理结果异常")
+    final = flow.ask("reviewer", "recall-status", {"story": "urgent-note"})
+    entry = {row["desk"]: row for row in final["stations"]}[media.code]
+    assertion(entry["state"] == "late" and len(entry["contacts"]) == 1, "超时与联系记录未保持")
+    assertion(flow.hub.check()["ok"] and media.check()["ok"], "限时撤回账本未通过核验")
+    return {"desk": media.code, "state": entry["state"], "contacts": 1}
 
 
 def demo():

@@ -64,7 +64,7 @@ def advance(db, at, audit, desk=None):
 
 
 def visible_event(db, node, item, sequence):
-    if item["kind"] == "hide":
+    if item["kind"] in ("hide", "recall"):
         return item
     latest = db.execute("SELECT visible,event FROM projection WHERE desk=? AND story=?",
                         (node["code"], item["story"])).fetchone()

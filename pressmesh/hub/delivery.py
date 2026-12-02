@@ -30,6 +30,8 @@ def export(db, at, raw, audit):
         fail("epoch", "请使用最新记者站配置")
     code, epoch = node["code"], node["epoch"]
     distribution.advance(db, at, audit, desk=code)
+    from . import recall
+    recall.fan_out(db, at, audit, desk=code)
     retry = db.execute(
         "SELECT * FROM dispatch_recovery WHERE desk=? AND epoch=? AND reference=?",
         (code, epoch, request["reference"]),

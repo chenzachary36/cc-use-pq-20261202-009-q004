@@ -37,13 +37,32 @@ class Edge:
             return shelf.listing(db, self.at(), self.config, raw)
 
     def read(self, raw):
-        with self.store.transaction() as db:
+        with self.store.transaction(True) as db:
             return shelf.view(db, self.at(), self.config, raw)
 
     def check(self):
         from . import verify
         with self.store.transaction() as db:
             return verify.inspect(db, self.config)
+
+    def recalls(self, raw):
+        with self.store.transaction() as db:
+            return shelf.recalls_listing(db, self.at(), self.config, raw)
+
+    def process_recall(self, raw):
+        with self.store.transaction(True) as db:
+            return shelf.process_recall(db, self.at(), self.config, raw)
+
+    def pending_recall(self):
+        from ..format import parse
+        with self.store.transaction() as db:
+            shelf.check_config(db, self.config)
+            return shelf.pending_recall(db)
+
+    def mark_recall_reported(self, story):
+        with self.store.transaction(True) as db:
+            shelf.check_config(db, self.config)
+            shelf.mark_recall_reported(db, story)
 
     def resume_ack(self, checksum):
         from ..format import digest, hidden, parse

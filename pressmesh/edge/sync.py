@@ -3,6 +3,18 @@
 from ..format import fail, fields, hash_of, number
 
 
+def flush_recalls(edge, client):
+    count = 0
+    for _ in range(64):
+        pending = edge.pending_recall()
+        if pending is None:
+            break
+        client.wire("recall-result", pending)
+        edge.mark_recall_reported(pending["value"]["story"])
+        count += 1
+    return count
+
+
 def confirm_saved(edge, client):
     pending = edge.unsent_ack()
     if not pending:
@@ -24,6 +36,7 @@ def once(edge, client, limit):
     else:
         if edge.unsent_ack() is not None:
             fail("ack_backlog", "还有未补交的回执，请继续同步")
+    flush_recalls(edge, client)
     reply = client.wire("dispatch", edge.request(limit))
     receipt = edge.apply(reply)
     if receipt["value"]["packet"] != hash_of(reply):
@@ -31,6 +44,7 @@ def once(edge, client, limit):
     result = confirm_saved(edge, client)
     if result is None:
         fail("response", "没有发现新落盘的确认记录")
+    flush_recalls(edge, client)
     status = edge.status()
     return {"through": result["through"], "local": status, "caught_up": reply["value"]["through"] == reply["value"]["tip"]}
 
